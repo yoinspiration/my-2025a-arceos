@@ -9,6 +9,7 @@ use axsync::Mutex;
 use lazyinit::LazyInit;
 
 use crate::{api::FileType, fs, mounts};
+use crate::fops::{File, OpenOptions};
 
 static CURRENT_DIR_PATH: Mutex<String> = Mutex::new(String::new());
 static CURRENT_DIR: LazyInit<Mutex<VfsNodeRef>> = LazyInit::new();
@@ -306,5 +307,49 @@ pub(crate) fn rename(old: &str, new: &str) -> AxResult {
         warn!("dst file already exist, now remove it");
         remove_file(None, new)?;
     }
-    parent_node_of(None, old).rename(old, new)
+
+    match parent_node_of(None, old).rename(old, new) {
+        Ok(()) => Ok(()),
+        Err(AxError::Unsupported) => {
+            // 回退实现：仅支持同目录下“文件”的改名（复制+删除）
+            let old_parent_abs = absolute_path(old)?;
+            let new_parent_abs = absolute_path(new)?;
+
+            // 提取父目录（生成拥有所有权的字符串以避免生命周期问题）
+            let parent_of = |p: &str| -> String {
+                let p = p.trim_matches('/');
+                if let Some(pos) = p.rfind('/') { String::from(&p[..pos]) } else { String::new() }
+            };
+            if parent_of(&old_parent_abs) != parent_of(&new_parent_abs) {
+                return Err(AxError::Unsupported);
+            }
+
+            // 仅处理文件
+            let node = lookup(None, old)?;
+            let attr = node.get_attr()?;
+            if !attr.is_file() {
+                return Err(AxError::Unsupported);
+            }
+
+            // 复制内容
+            let mut opts = OpenOptions::new();
+            opts.read(true);
+            let mut src = File::open(old, &opts)?;
+
+            let mut dst_opts = OpenOptions::new();
+            dst_opts.write(true);
+            dst_opts.create(true);
+            let mut dst = File::open(new, &dst_opts)?;
+
+            let mut buf = [0u8; 4096];
+            loop {
+                let n = src.read(&mut buf)?;
+                if n == 0 { break; }
+                dst.write(&buf[..n])?;
+            }
+            // 删除旧文件
+            remove_file(None, old)
+        }
+        Err(e) => Err(e),
+    }
 }

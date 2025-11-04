@@ -165,6 +165,64 @@ impl VfsNodeOps for DirNode {
         }
     }
 
+    fn rename(&self, src_path: &str, dst_path: &str) -> VfsResult {
+        log::debug!("rename at ramfs: {} -> {}", src_path, dst_path);
+
+        let (src_name, src_rest) = split_path(src_path);
+        // 仅使用目标路径的最后一段作为新名字（只改名，不移动）
+        let mut tmp_dst = dst_path;
+        let mut last_dst = "";
+        loop {
+            let (name, rest) = split_path(tmp_dst);
+            if let Some(r) = rest {
+                tmp_dst = r;
+                last_dst = name;
+            } else {
+                // 如果从一开始就没有分隔，name 就是最后一段
+                last_dst = name;
+                break;
+            }
+        }
+        let dst_name = last_dst;
+
+        if let Some(rest) = src_rest {
+            // 进入子目录继续处理重命名
+            match src_name {
+                "" | "." => self.rename(rest, dst_path),
+                ".." => self.parent().ok_or(VfsError::NotFound)?.rename(rest, dst_path),
+                _ => {
+                    let subdir = self
+                        .children
+                        .read()
+                        .get(src_name)
+                        .ok_or(VfsError::NotFound)?
+                        .clone();
+                    subdir.rename(rest, dst_path)
+                }
+            }
+        } else {
+            // 同目录简单改名
+            if src_name.is_empty() || src_name == "." || src_name == ".." {
+                return Err(VfsError::InvalidInput);
+            }
+            if dst_name.is_empty() || dst_name == "." || dst_name == ".." {
+                return Err(VfsError::InvalidInput);
+            }
+
+            let mut children = self.children.write();
+            if !children.contains_key(src_name) {
+                return Err(VfsError::NotFound);
+            }
+            // 如果目的已存在，上层调用会先删除；此处仍然防御一下
+            if children.contains_key(dst_name) {
+                return Err(VfsError::AlreadyExists);
+            }
+            let node = children.remove(src_name).unwrap();
+            children.insert(dst_name.into(), node);
+            Ok(())
+        }
+    }
+
     axfs_vfs::impl_vfs_dir_default! {}
 }
 
