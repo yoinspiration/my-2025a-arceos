@@ -5,3 +5,4 @@ edition = "2021"
 
 [dependencies]
 axstd = { workspace = true, features = ["alloc"], optional = true }
+hashbrown = "0.14"
