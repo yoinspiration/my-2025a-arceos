@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+extern crate alloc;
+
 use core::ffi::{c_void, c_char, c_int};
 use axhal::arch::TrapFrame;
 use axhal::trap::{register_trap_handler, SYSCALL};
@@ -131,16 +133,82 @@ fn handle_syscall(tf: &TrapFrame, syscall_num: usize) -> isize {
     ret
 }
 
-#[allow(unused_variables)]
 fn sys_mmap(
-    addr: *mut usize,
+    addr: usize,
     length: usize,
     prot: i32,
     flags: i32,
     fd: i32,
     _offset: isize,
 ) -> isize {
-    unimplemented!("no sys_mmap!");
+    syscall_body!(sys_mmap, {
+        use axhal::mem::VirtAddr;
+        use memory_addr::{align_up_4k, MemoryAddr, VirtAddrRange};
+        use alloc::vec::Vec;
+        
+        let mmap_flags = MmapFlags::from_bits_truncate(flags);
+        let mmap_prot = MmapProt::from_bits_truncate(prot);
+        
+        // 对齐到页边界
+        let aligned_length = align_up_4k(length);
+        
+        // 获取当前任务的地址空间
+        let curr = current();
+        let task_ext = curr.task_ext();
+        let mut aspace = task_ext.aspace.lock();
+        
+        // 确定映射地址
+        let vaddr = if addr == 0 {
+            // 如果 addr 为 0 (NULL)，系统自动选择地址
+            // 使用 find_free_area 查找空闲区域
+            let hint = VirtAddr::from(0x10000000); // 从 256MB 开始搜索
+            let limit = VirtAddrRange::from_start_size(aspace.base(), aspace.size());
+            if let Some(free_addr) = aspace.find_free_area(hint, aligned_length, limit) {
+                free_addr.align_down_4k()
+            } else {
+                // 如果找不到，尝试从地址空间末尾向前分配
+                let end = aspace.end();
+                let start = VirtAddr::from(end.as_usize().saturating_sub(aligned_length));
+                start.align_down_4k()
+            }
+        } else {
+            // 使用指定的地址
+            VirtAddr::from(addr).align_down_4k()
+        };
+        
+        // 检查是否是匿名映射
+        if mmap_flags.contains(MmapFlags::MAP_ANONYMOUS) {
+            // 匿名映射：分配内存但不读取文件
+            let mapping_flags: MappingFlags = mmap_prot.into();
+            aspace.map_alloc(vaddr, aligned_length, mapping_flags, true)?;
+            Ok(vaddr.as_usize() as isize)
+        } else {
+            // 文件映射：需要从文件描述符读取内容
+            if fd < 0 {
+                return Err(LinuxError::EBADF);
+            }
+            
+            // 读取文件内容
+            let mut file_data = Vec::with_capacity(length);
+            file_data.resize(length, 0);
+            
+            // 使用 arceos_posix_api 读取文件
+            let read_result = api::sys_read(fd, file_data.as_mut_ptr() as *mut core::ffi::c_void, length);
+            if read_result < 0 {
+                return Err(LinuxError::EIO);
+            }
+            let read_len = read_result as usize;
+            
+            // 分配并映射内存
+            let mapping_flags: MappingFlags = mmap_prot.into();
+            aspace.map_alloc(vaddr, aligned_length, mapping_flags, true)?;
+            
+            // 将文件内容写入映射的内存
+            aspace.write(vaddr, &file_data[..read_len])?;
+            
+            Ok(vaddr.as_usize() as isize)
+        }
+    })
 }
 
 fn sys_openat(dfd: c_int, fname: *const c_char, flags: c_int, mode: api::ctypes::mode_t) -> isize {

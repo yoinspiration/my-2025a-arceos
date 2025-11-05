@@ -12,7 +12,7 @@ make pflash_img
 make disk_img
 
 make payload
-./update_disk.sh payload/mapfile_c/mapfile
+echo 'zxcvbnm.1' | sudo -S ./update_disk.sh payload/mapfile_c/mapfile
 
 make run A=exercises/sys_map/ BLK=y | tee $tmp_file
 
