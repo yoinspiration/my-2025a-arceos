@@ -1,5 +1,7 @@
 #!/bin/bash
 
+export PATH="/opt/musl/riscv64-linux-musl-cross/bin:$HOME/.cargo/bin:$PATH"
+
 tmp_file=hv_output.txt
 grep_content="Shutdown vm normally!"
 
@@ -13,7 +15,7 @@ make pflash_img
 make disk_img
 
 make payload
-./update_disk.sh payload/skernel2/skernel2
+echo 'zxcvbnm.1' | sudo -S ./update_disk.sh payload/skernel2/skernel2
 
 make run A=exercises/simple_hv/ BLK=y | tee $tmp_file
 
